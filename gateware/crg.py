@@ -11,6 +11,9 @@
 - sample/sample_fast: sample clocks (IDES8 PCLK/FCLK, FCLK/4 through a CLKDIV) from a PLL fed by the
   GTR12 TX clock (sample_clk_source="serdes": 125MHz oscillator, accurate samplerate) or by OSCA
   ("osc": no SerDes dependency, internal oscillator accuracy).
+- usb_ref (with_usb_ref, USB3 stack "kida"): 125MHz from the sys PLL, the ref_clk of Gowin's USB 3.0 PHY IP
+  (its resets/register port; the line rate comes from the 125MHz oscillator on the GTR12 REFCLK0). The
+  GW5AT-15 has two PLLs (sys, sample): no third one for it.
 """
 
 from migen import *
@@ -28,7 +31,7 @@ OSCA_FREQ_DIV = 4
 # CRG ----------------------------------------------------------------------------------------------
 
 class CRG(LiteXModule):
-    def __init__(self, platform, sys_clk_freq=62.5e6):
+    def __init__(self, platform, sys_clk_freq=62.5e6, with_usb_ref=False, usb_ref_freq=125e6):
         self.platform = platform
         self.rst      = Signal()
         self.cd_por   = ClockDomain(reset_less=True)
@@ -61,6 +64,9 @@ class CRG(LiteXModule):
         self.comb += sys_pll.reset.eq(~por_done | self.rst)
         sys_pll.register_clkin(osc, osc_freq)
         sys_pll.create_clkout(self.cd_sys, sys_clk_freq, margin=2e-2)
+        if with_usb_ref:
+            self.cd_usb_ref = ClockDomain(reset_less=True)
+            sys_pll.create_clkout(self.cd_usb_ref, usb_ref_freq, margin=2e-2, with_reset=False)
         sys_pll.add_generated_clock_constraints(platform)
 
     def add_sample_clk(self, sample_clk_freq=100e6, source="serdes", serdes_clk=None, serdes_clk_freq=125e6):

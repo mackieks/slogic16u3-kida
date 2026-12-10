@@ -1,0 +1,12 @@
+[project]
+name    = "usb3"
+version = "0.1.0"
+
+# slogic: SystemVerilog generated into ../sv (kept in the repository: the gateware build doesn't need Veryl),
+# `veryl build` with Veryl 0.22.0. Upstream tests (test/) not included.
+[build]
+clock_type          = "posedge"
+reset_type          = "sync_high"
+omit_project_prefix = true
+target              = {type = "directory", path = "../sv"}
+sourcemap_target    = {type = "none"}

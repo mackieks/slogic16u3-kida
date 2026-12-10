@@ -39,6 +39,7 @@ from gateware.analyzer import Analyzer
 from gateware.flash    import Flash
 from gateware.ck       import CK
 from gateware.usb3     import USB3Device, USB3_VID, USB3_PID, USB3_MAX_BURST
+from gateware.usb3_kida import USB3KIDADevice, USB3KIDAPHYStatus, add_usb3_kida_timing
 
 # IOs ----------------------------------------------------------------------------------------------
 
@@ -82,14 +83,17 @@ class SLogicBaseSoC(SoCMini):
 
     def add_slogic(self, usb3_phy, samples, sample_cd="sample", base_rate=800e6, mspi_pads=None,
         usb_vid=USB3_VID, usb_pid=USB3_PID, usb_serial="0001", fifo_depth=1024,
-        usb3_max_burst=USB3_MAX_BURST, with_analyzer=True, with_flash=True):
-        # USB3 Device (EP0 Wishbone bridge, Bulk IN) -----------------------------------------------
-        self.usb3 = usb3 = USB3Device(usb3_phy, self.sys_clk_freq,
-            data_width = 64,
-            vid        = usb_vid,
-            pid        = usb_pid,
-            serial     = usb_serial,
-            max_burst  = usb3_max_burst)
+        usb3_max_burst=USB3_MAX_BURST, with_analyzer=True, with_flash=True, usb3=None):
+        # USB3 Device (EP0 Wishbone bridge, Bulk IN): USB3-PIPE on usb3_phy, or the given one (same
+        # interface: bus, sink, flush) ------------------------------------------------------------
+        if usb3 is None:
+            usb3 = USB3Device(usb3_phy, self.sys_clk_freq,
+                data_width = 64,
+                vid        = usb_vid,
+                pid        = usb_pid,
+                serial     = usb_serial,
+                max_burst  = usb3_max_burst)
+        self.usb3 = usb3
         self.bus.add_master(name="usb3", master=usb3.bus)
 
         # Analyzer ---------------------------------------------------------------------------------
@@ -123,20 +127,65 @@ class SLogicSoC(SLogicBaseSoC):
     def __init__(self, platform, sys_clk_freq=62.5e6, sample_clk_freq=100e6, sample_clk_source="serdes",
         usb_vid=USB3_VID, usb_pid=USB3_PID, usb_serial="0001", fifo_depth=2048, usb3_pll="QPLL0",
         usb3_max_burst=USB3_MAX_BURST, with_analyzer=True, with_flash=True, with_jtagbone=False,
-        with_usb3_debug=False, with_usb3_counters=False, ck="none"):
+        with_usb3_debug=False, with_usb3_counters=False, ck="none", usb3_stack="usb3pipe"):
         assert ck in ["none", "in", "out"]
+        assert usb3_stack in ["usb3pipe", "kida"]
+        assert (usb3_stack == "usb3pipe") or not (with_usb3_debug or with_usb3_counters)
         usb3_clk_freq = 125e6
 
         # SoCMini ----------------------------------------------------------------------------------
         ident = "SLogic16U3 LiteX" + ("" if ck == "none" else f" (CK {ck})")
+        ident += "" if usb3_stack == "usb3pipe" else " (USB3 kida)"
         SoCMini.__init__(self, platform, sys_clk_freq, ident=ident, ident_version=True)
 
-        # USB3 SerDes (GTR12 Q0 lane 0, 125MHz REFCLK0) --------------------------------------------
-        from usb3_pipe import GW5USB3SerDes, USB3PHY
         self.comb += [
             platform.request("clk125_oe").eq(1),  # 125MHz oscillator (GTR12 REFCLK0).
             platform.request("usb_pullup").eq(0), # SuperSpeed only.
         ]
+        usb3_kida = None
+        if usb3_stack == "kida":
+            # USB3: Gowin's USB 3.0 PHY IP + Kenta Ida's stack (PIPE clock: usb, PHY ref_clk: usb_ref)
+            self.crg = CRG(platform, sys_clk_freq, with_usb_ref=True)
+            usb3_kida = USB3KIDADevice(platform, self.crg,
+                data_width = 64,
+                vid        = usb_vid,
+                pid        = usb_pid,
+                serial     = usb_serial)
+            if with_analyzer:
+                self.crg.add_sample_clk(sample_clk_freq,
+                    source          = sample_clk_source,
+                    serdes_clk      = usb3_kida.cd_usb.clk,
+                    serdes_clk_freq = usb3_clk_freq)
+            add_usb3_kida_timing(platform, usb3_kida, self.crg, self.crg.cd_sys.clk)
+            self.usb3_phy = usb3_phy = USB3KIDAPHYStatus(usb3_kida)
+            usb3_u0  = usb3_kida.u0
+        else:
+            self.add_usb3_pipe(platform, sys_clk_freq, sample_clk_freq, sample_clk_source, usb3_clk_freq,
+                usb3_pll, with_analyzer)
+            usb3_phy = self.usb3_phy
+            usb3_u0  = usb3_phy.u0
+
+        # USB3 Bring-up Debug (GTR12 status/UPAR, snapshots, LTSSM history: JTAGBone) --------------
+        if with_usb3_debug:
+            from gateware.usb3_debug import USB3Debug
+            gtr12 = self.usb3_serdes.gtr12
+            gtr12.add_status_csr()
+            gtr12.upar.add_csr()
+            self.usb3_debug = usb3_debug = USB3Debug(gtr12, self.usb3_serdes, usb3_phy, cd="tx",
+                sys_clk_freq = sys_clk_freq)
+
+        # JTAGBone (CSRs over the JTAG port, ex: USB3 bring-up) ------------------------------------
+        if with_jtagbone:
+            self.add_jtagbone()
+
+        self.add_slogic_analyzer(platform, usb3_phy, usb3_kida, usb3_u0, usb_vid, usb_pid, usb_serial,
+            fifo_depth, usb3_max_burst, sample_clk_freq, with_analyzer, with_flash, with_usb3_debug,
+            with_usb3_counters, ck)
+
+    def add_usb3_pipe(self, platform, sys_clk_freq, sample_clk_freq, sample_clk_source, usb3_clk_freq,
+        usb3_pll, with_analyzer):
+        # USB3 SerDes (GTR12 Q0 lane 0, 125MHz REFCLK0) --------------------------------------------
+        from usb3_pipe import GW5USB3SerDes, USB3PHY
         # CRG (the sample clock comes from the GTR12 TX clock: created after the SerDes).
         self.cd_gtr12 = ClockDomain()
         self.crg = CRG(platform, sys_clk_freq)
@@ -179,19 +228,8 @@ class SLogicSoC(SLogicBaseSoC):
             with_u1u2     = False)
         self.add_usb3_phy_status(usb3_phy)
 
-        # USB3 Bring-up Debug (GTR12 status/UPAR, snapshots, LTSSM history: JTAGBone) --------------
-        if with_usb3_debug:
-            from gateware.usb3_debug import USB3Debug
-            gtr12 = usb3_serdes.gtr12
-            gtr12.add_status_csr()
-            gtr12.upar.add_csr()
-            self.usb3_debug = usb3_debug = USB3Debug(gtr12, usb3_serdes, usb3_phy, cd="tx",
-                sys_clk_freq = sys_clk_freq)
-
-        # JTAGBone (CSRs over the JTAG port, ex: USB3 bring-up) ------------------------------------
-        if with_jtagbone:
-            self.add_jtagbone()
-
+    def add_slogic_analyzer(self, platform, usb3_phy, usb3, usb3_u0, usb_vid, usb_pid, usb_serial, fifo_depth,
+        usb3_max_burst, sample_clk_freq, with_analyzer, with_flash, with_usb3_debug, with_usb3_counters, ck):
         # Sampler / SLogic (USB3 Device, Analyzer, Flash) ------------------------------------------
         samples = Signal(8*16)
         if with_analyzer:
@@ -225,12 +263,13 @@ class SLogicSoC(SLogicBaseSoC):
             fifo_depth     = fifo_depth,
             usb3_max_burst = usb3_max_burst,
             with_analyzer  = with_analyzer,
-            with_flash     = with_flash)
+            with_flash     = with_flash,
+            usb3           = usb3)
 
         # USB3 Device Core bring-up debug: Link Layer statistics, Data Packets rings.
         if with_usb3_debug:
             self.usb3.core.add_csr()
-            usb3_debug.add_dpp_rings(self.usb3.core)
+            self.usb3_debug.add_dpp_rings(self.usb3.core)
 
         # USB3 Bulk IN throughput counters (capture running: JTAGBone, without the bring-up debug).
         if with_usb3_counters and with_analyzer:
@@ -244,7 +283,7 @@ class SLogicSoC(SLogicBaseSoC):
         blink = Signal(24)
         self.sync += blink.eq(blink + 1)
         running = self.analyzer.running if with_analyzer else 0
-        self.comb += platform.request("user_led").eq(usb3_phy.u0 & ~(running & blink[23]))
+        self.comb += platform.request("user_led").eq(usb3_u0 & ~(running & blink[23]))
 
     def add_usb3_phy_status(self, phy):
         """Minimal PHY status: LTSSM state, U0, SerDes ready."""
@@ -310,6 +349,7 @@ def main():
     parser.add_argument("--usb3-max-burst",    default=USB3_MAX_BURST, type=int, help="USB3 Bulk IN Max Burst (packets slots).", choices=[2, 4, 8, 16])
     parser.add_argument("--usb3-pll",          default="QPLL0",         help="GTR12 lane PLL.", choices=["QPLL0", "QPLL1"])
     parser.add_argument("--ck",                default="none",          help="CLK0/CLK1 header pins (CK).", choices=["none", "in", "out"])
+    parser.add_argument("--usb3-stack",        default="usb3pipe",      help="USB3 implementation: USB3-PIPE (open PHY and stack) or Gowin's USB 3.0 PHY IP with Kenta Ida's stack (kida).", choices=["usb3pipe", "kida"])
     parser.add_argument("--device-version",    default="B",             help="GW5AT-15 device version (A: Gowin 1.9.10).", choices=["A", "B"])
     parser.add_argument("--place-option",      default=2, type=int,     help="Gowin place algorithm.", choices=[0, 1, 2, 3, 4])
     parser.add_argument("--route-option",      default=1, type=int,     help="Gowin route algorithm.", choices=[0, 1, 2])
@@ -339,7 +379,10 @@ def main():
         with_analyzer      = not args.no_analyzer,
         with_flash         = not args.no_flash,
         ck                 = args.ck,
+        usb3_stack         = args.usb3_stack,
     )
+    if args.build and (args.usb3_stack == "kida"):
+        soc.usb3.add_sources(args.output_dir) # Gowin USB 3.0 PHY IP, stack, descriptors.
     builder = Builder(soc, output_dir=args.output_dir, csr_csv=os.path.join(args.output_dir, "csr.csv"),
         csr_json=os.path.join(args.output_dir, "csr.json"))
     builder.build(run=args.build)

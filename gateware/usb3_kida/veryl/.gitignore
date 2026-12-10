@@ -1,0 +1,5 @@
+# veryl build outputs (the SystemVerilog goes to ../sv)
+.build/
+dependencies/
+Veryl.lock
+usb3.f
