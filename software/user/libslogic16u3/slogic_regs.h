@@ -98,4 +98,21 @@
 #define SLOGIC_USB3_PHY_U0           (1 << 8)
 #define SLOGIC_USB3_PHY_READY        (1 << 9)
 
+/* CK (CLK0/CLK1 header pins, --ck in/out builds only) */
+/*-----------------------------------------------------*/
+
+#define SLOGIC_CK_BASE               0x2800
+
+#define SLOGIC_CK_CONTROL            (SLOGIC_CK_BASE + 0x00)
+#define SLOGIC_CK_STATUS             (SLOGIC_CK_BASE + 0x04)
+#define SLOGIC_CK_EDGES              (SLOGIC_CK_BASE + 0x08)
+
+#define SLOGIC_CK_CONTROL_SWAP       (1 << 0)            /* CLK0/CLK1 in place of CH14/CH15. */
+#define SLOGIC_CK_CONTROL_OE(m)      (((m) & 0x3) << 4)  /* Output enables (CLK0, CLK1). */
+#define SLOGIC_CK_CONTROL_STATIC     (1 << 8)            /* Static levels instead of square waves. */
+#define SLOGIC_CK_CONTROL_LEVEL(m)   (((m) & 0x3) << 12) /* Static levels (CLK0, CLK1). */
+#define SLOGIC_CK_CONTROL_DIV(d)     (((d) & 0xffff) << 16)
+#define SLOGIC_CK_STATUS_LEVELS(s)   ((s) & 0x3)
+#define SLOGIC_CK_STATUS_OUT         (1 << 4)            /* Outputs build. */
+
 #endif /* SLOGIC_REGS_H */

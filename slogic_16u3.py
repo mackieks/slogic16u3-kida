@@ -21,10 +21,11 @@ import re
 import argparse
 
 from migen import *
+from migen.genlib.cdc import MultiReg
 
 from litex.gen import *
 
-from litex.build.generic_platform import Pins, IOStandard
+from litex.build.generic_platform import Pins, IOStandard, Subsignal, Misc
 
 from litex.soc.integration.soc      import SoCRegion
 from litex.soc.integration.soc_core import SoCMini
@@ -36,6 +37,7 @@ from gateware.crg      import CRG
 from gateware.sampler  import GW5ASampler
 from gateware.analyzer import Analyzer
 from gateware.flash    import Flash
+from gateware.ck       import CK
 from gateware.usb3     import USB3Device, USB3_VID, USB3_PID, USB3_MAX_BURST
 
 # IOs ----------------------------------------------------------------------------------------------
@@ -44,6 +46,20 @@ _mspi_io = [
     # Configuration SPI Flash (MSPI pins, functions mapped at runtime by the Flash core).
     ("mspi", 0, Pins("K13 K14 L14 L13 M14 M13"), IOStandard("LVCMOS33")),
 ]
+
+_ck_io = {
+    # CLK0/CLK1 header pins (Sipeed schematic: DATA_CLK0 H13, DATA_CLK1 G13), direction set at build.
+    "in" : [("ck", 0,
+        Subsignal("clk0", Pins("H13")),
+        Subsignal("clk1", Pins("G13")),
+        IOStandard("LVCMOS15UD33"), # As the channels (no divider on CLK0/CLK1: ~0.75V threshold at the header).
+    )],
+    "out" : [("ck", 0,
+        Subsignal("clk0", Pins("H13")),
+        Subsignal("clk1", Pins("G13")),
+        IOStandard("LVCMOS33"), Misc("DRIVE=8"),
+    )],
+}
 
 # Constants ----------------------------------------------------------------------------------------
 
@@ -61,6 +77,7 @@ class SLogicBaseSoC(SoCMini):
         "flash"          : 2,
         "usb3_phy"       : 3,
         "identifier_mem" : 4,
+        "ck"             : 5,
     }
 
     def add_slogic(self, usb3_phy, samples, sample_cd="sample", base_rate=800e6, mspi_pads=None,
@@ -106,11 +123,13 @@ class SLogicSoC(SLogicBaseSoC):
     def __init__(self, platform, sys_clk_freq=62.5e6, sample_clk_freq=100e6, sample_clk_source="serdes",
         usb_vid=USB3_VID, usb_pid=USB3_PID, usb_serial="0001", fifo_depth=2048, usb3_pll="QPLL0",
         usb3_max_burst=USB3_MAX_BURST, with_analyzer=True, with_flash=True, with_jtagbone=False,
-        with_usb3_debug=False, with_usb3_counters=False):
+        with_usb3_debug=False, with_usb3_counters=False, ck="none"):
+        assert ck in ["none", "in", "out"]
         usb3_clk_freq = 125e6
 
         # SoCMini ----------------------------------------------------------------------------------
-        SoCMini.__init__(self, platform, sys_clk_freq, ident="SLogic16U3 LiteX", ident_version=True)
+        ident = "SLogic16U3 LiteX" + ("" if ck == "none" else f" (CK {ck})")
+        SoCMini.__init__(self, platform, sys_clk_freq, ident=ident, ident_version=True)
 
         # USB3 SerDes (GTR12 Q0 lane 0, 125MHz REFCLK0) --------------------------------------------
         from usb3_pipe import GW5USB3SerDes, USB3PHY
@@ -179,6 +198,22 @@ class SLogicSoC(SLogicBaseSoC):
             la_pads = platform.request("la")
             self.sampler = sampler = GW5ASampler(la_pads.ch, nchannels=16, ratio=8)
             samples = sampler.samples
+
+            # CK (CLK0/CLK1 header pins): CH14/CH15 slots of the captures when swapped.
+            if ck != "none":
+                platform.add_extension(_ck_io[ck])
+                ck_pads = platform.request("ck")
+                self.ck = ck_core = CK([ck_pads.clk0, ck_pads.clk1], direction=ck, ratio=8)
+                ck_core.add_csr()
+                swap = Signal()
+                self.specials += MultiReg(ck_core.swap, swap, "sample")
+                samples = Signal(8*16)
+                for j in range(8):
+                    for i in range(16):
+                        s = sampler.samples[16*j + i]
+                        if i >= 14:
+                            s = Mux(swap, ck_core.words[i - 14][j], s)
+                        self.comb += samples[16*j + i].eq(s)
         platform.add_extension(_mspi_io)
         self.add_slogic(usb3_phy, samples,
             sample_cd  = "sample",
@@ -274,6 +309,7 @@ def main():
     parser.add_argument("--with-usb3-counters", action="store_true",    help="Enable USB3 Bulk IN throughput counters CSRs.")
     parser.add_argument("--usb3-max-burst",    default=USB3_MAX_BURST, type=int, help="USB3 Bulk IN Max Burst (packets slots).", choices=[2, 4, 8, 16])
     parser.add_argument("--usb3-pll",          default="QPLL0",         help="GTR12 lane PLL.", choices=["QPLL0", "QPLL1"])
+    parser.add_argument("--ck",                default="none",          help="CLK0/CLK1 header pins (CK).", choices=["none", "in", "out"])
     parser.add_argument("--device-version",    default="B",             help="GW5AT-15 device version (A: Gowin 1.9.10).", choices=["A", "B"])
     parser.add_argument("--place-option",      default=2, type=int,     help="Gowin place algorithm.", choices=[0, 1, 2, 3, 4])
     parser.add_argument("--route-option",      default=1, type=int,     help="Gowin route algorithm.", choices=[0, 1, 2])
@@ -302,6 +338,7 @@ def main():
         with_usb3_counters = args.with_usb3_counters,
         with_analyzer      = not args.no_analyzer,
         with_flash         = not args.no_flash,
+        ck                 = args.ck,
     )
     builder = Builder(soc, output_dir=args.output_dir, csr_csv=os.path.join(args.output_dir, "csr.csv"),
         csr_json=os.path.join(args.output_dir, "csr.json"))
