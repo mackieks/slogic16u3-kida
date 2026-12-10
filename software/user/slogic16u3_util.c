@@ -333,6 +333,9 @@ static void print_blocks(const uint8_t *data, size_t size)
 }
 
 /* Sipeed DFU loader (MODE button): backup, install, restore. The DFU loader (0x800000-) is never written. */
+#define DUMP_CHUNK   64 /* The loader's read size. */
+#define DUMP_REREADS 4
+
 static int cmd_dfu(int argc, char **argv)
 {
     struct slogic_dfu *dfu;
@@ -360,10 +363,32 @@ static int cmd_dfu(int argc, char **argv)
         r = !data || !again ||
             slogic_dfu_read(dfu, 0, data, SLOGIC_FLASH_SIZE, progress, NULL) ||
             slogic_dfu_read(dfu, 0, again, SLOGIC_FLASH_SIZE, progress, NULL);
-        if (!r && memcmp(data, again, SLOGIC_FLASH_SIZE)) {
-            fprintf(stderr, "The two reads differ: retry the dump.\n");
-            r = 1;
+        /* Read glitches (the loader now and then returns 0xff for a read's first byte): a chunk that differs
+           between the two reads is read again, and kept when every re-read agrees with one of the two. */
+        unsigned reread = 0;
+        for (uint32_t o = 0; !r && o < SLOGIC_FLASH_SIZE; o += DUMP_CHUNK) {
+            uint8_t c[DUMP_CHUNK], first[DUMP_CHUNK];
+            int k;
+            if (!memcmp(data + o, again + o, DUMP_CHUNK))
+                continue;
+            for (k = 0; k < DUMP_REREADS && !r; k++) {
+                r = slogic_dfu_read(dfu, o, k ? c : first, DUMP_CHUNK, NULL, NULL);
+                if (!r && k && memcmp(c, first, DUMP_CHUNK))
+                    break;
+            }
+            if (!r && (k < DUMP_REREADS ||
+                       (memcmp(first, data + o, DUMP_CHUNK) && memcmp(first, again + o, DUMP_CHUNK)))) {
+                fprintf(stderr, "The two reads differ at 0x%06x and re-reads don't settle it: retry the dump.\n", o);
+                r = 1;
+            }
+            if (!r) {
+                memcpy(data + o, first, DUMP_CHUNK);
+                reread++;
+            }
         }
+        if (!r && reread)
+            printf("%u chunk(s) of %u bytes differed between the two reads (read glitches): read %d more times, "
+                   "every re-read agreed.\n", reread, DUMP_CHUNK, DUMP_REREADS);
         if (!r && !(f = fopen(argv[1], "wb")))
             r = 1;
         if (!r)

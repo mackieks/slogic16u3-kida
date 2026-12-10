@@ -50,6 +50,7 @@
 #define DFU_MODE_NO_DATA          0x7
 
 #define DFU_RETRIES            8  /* Bridge transfer retries (USB errors on marginal High-Speed links). */
+#define DFU_REREADS            4  /* Re-reads of a chunk that differs from the expected data (read glitches). */
 #define DFU_READ_CHUNK         64
 #define DFU_WRITE_CHUNK        12
 #define DFU_BLOCK              65536
@@ -305,6 +306,28 @@ int slogic_dfu_read(struct slogic_dfu *d, uint32_t addr, uint8_t *data, size_t s
     return SLOGIC_OK;
 }
 
+/* Read glitches: the loader now and then returns 0xff for the first byte of a read (seen on one unit: ~4 chunks
+   in 16MB, never twice in a row). A chunk of data (read from addr) that differs from the expected data is read
+   again, and only differs if every re-read does too. */
+static int dfu_recheck(struct slogic_dfu *d, uint32_t addr, uint8_t *data, const uint8_t *expected, size_t size)
+{
+    for (size_t o = 0; o < size; o += DFU_READ_CHUNK) {
+        size_t n = size - o > DFU_READ_CHUNK ? DFU_READ_CHUNK : size - o;
+        int k, r;
+        if (!memcmp(data + o, expected + o, n))
+            continue;
+        for (k = 0; k < DFU_REREADS; k++) {
+            if ((r = slogic_dfu_read(d, addr + o, data + o, n, NULL, NULL)))
+                return r;
+            if (!memcmp(data + o, expected + o, n))
+                break;
+        }
+        if (k == DFU_REREADS)
+            return SLOGIC_ERR_FLASH;
+    }
+    return SLOGIC_OK;
+}
+
 int slogic_dfu_check_backup(struct slogic_dfu *d, const uint8_t *backup, size_t size, char *msg,
                             size_t msg_size)
 {
@@ -332,12 +355,12 @@ int slogic_dfu_check_backup(struct slogic_dfu *d, const uint8_t *backup, size_t 
     if (!(flash = malloc(end)))
         return SLOGIC_ERR_NOMEM;
     r = slogic_dfu_read(d, SLOGIC_FLASH_APP_SIZE, flash, end, NULL, NULL);
-    if (r)
-        snprintf(msg, msg_size, "DFU loader region read: %s", slogic_strerror(r));
-    else if (memcmp(flash, gold, end)) {
+    if (!r)
+        r = dfu_recheck(d, SLOGIC_FLASH_APP_SIZE, flash, gold, end);
+    if (r == SLOGIC_ERR_FLASH)
         snprintf(msg, msg_size, "the DFU loader in the Flash differs from the backup's: backup of another unit?");
-        r = SLOGIC_ERR_FLASH;
-    }
+    else if (r)
+        snprintf(msg, msg_size, "DFU loader region read: %s", slogic_strerror(r));
     free(flash);
     return r;
 }
@@ -390,14 +413,19 @@ int slogic_dfu_update(struct slogic_dfu *d, const uint8_t *image, size_t size,
             progress("erase", (b + 1)*DFU_BLOCK, blocks*DFU_BLOCK, user);
     }
     /* Blank check (the image's span). */
+    uint8_t *blank = malloc(size);
     check = malloc(size);
-    if (!check)
+    if (!check || !blank) {
+        free(check);
+        free(blank);
         return SLOGIC_ERR_NOMEM;
+    }
+    memset(blank, 0xff, size);
     r = slogic_dfu_read(d, 0, check, size, NULL, NULL);
-    for (size_t i = 0; !r && i < size; i++)
-        if (check[i] != 0xff)
-            r = SLOGIC_ERR_FLASH;
+    if (!r)
+        r = dfu_recheck(d, 0, check, blank, size);
     free(check);
+    free(blank);
     if (r)
         return r;
     for (size_t o = 0; o < size; ) {
@@ -423,8 +451,8 @@ int slogic_dfu_update(struct slogic_dfu *d, const uint8_t *image, size_t size,
     if (!check)
         return SLOGIC_ERR_NOMEM;
     r = slogic_dfu_read(d, 0, check, size, progress, user);
-    if (!r && memcmp(check, image, size))
-        r = SLOGIC_ERR_FLASH;
+    if (!r)
+        r = dfu_recheck(d, 0, check, image, size);
     free(check);
     if (progress && !r)
         progress("verify", size, size, user);
