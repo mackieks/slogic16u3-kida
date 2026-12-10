@@ -401,6 +401,11 @@ module Usb3Device #(
     var xb_len  : logic<8> ;
     var xb_rpend: logic<2> ; // reads requested, their data not in xb_ram yet
     var xb_hreq : logic    ; // the host asked for a read's data packet before xb_rpend == 0
+    var xb_fire : logic    ; // the read's data packet was handed over last clock (EP0 state updated now)
+    var xb_n    : logic<11>; // the read's data packet length (registered: ctrl_remain is set at the SETUP)
+    always_ff {
+        xb_n = if ctrl_remain >= 512 ? 512 : ctrl_remain;
+    }
     assign o_xb_req  = xb_req;
     assign o_xb_we   = xb_we;
     assign o_xb_addr = xb_addr;
@@ -495,6 +500,7 @@ module Usb3Device #(
     var in_len  : logic<11>      [IN_BUFS];
     var in_ack  : logic<4>                ; // oldest unacknowledged buffer (SeqNum seq_in)
     var in_nsent: logic<5>                ; // buffers from in_ack on already sent, not acknowledged
+    var c_idx   : logic<4>                ; // slogic: in_ack + in_nsent[3:0] (timing: kept, not added each clock)
     var in_limit: logic<5>                ; // packets the host accepts from in_ack on (NumP of its last ACK)
     var in_stop : logic                   ; // a short packet / ZLP in flight: hold further packets until it is acknowledged
     var in_acked: logic<5>                ; // packets a received EP1 IN ACK acknowledges (its SeqNum - seq_in)
@@ -592,6 +598,7 @@ module Usb3Device #(
             in_word       = 0;
             in_ready      = 0;
             in_ack        = 0;
+            c_idx         = 0;
             in_flow       = 0;
             in_nsent      = 0;
             in_limit      = 0;
@@ -614,6 +621,7 @@ module Usb3Device #(
             xb_len        = 0;
             xb_rpend      = 0;
             xb_hreq       = 0;
+            xb_fire       = 0;
         } else {
             var send     : logic    ; // request a transmission this clock
             var in_acknow: logic    ; // an EP1 IN ACK is handled this clock (no data packet issued then)
@@ -675,6 +683,7 @@ module Usb3Device #(
                 in_ready     = 0;
                 in_fill      = 0;
                 in_ack       = 0;
+                c_idx        = 0;
                 in_flow      = 0;
                 in_nsent     = 0;
                 in_limit     = 0;
@@ -689,6 +698,7 @@ module Usb3Device #(
                 last_pend    = 0; // slogic
                 xb_out       = 0;
                 xb_hreq      = 0;
+                xb_fire      = 0;
             }
 
             // ---- EP1 IN byte packing and packet closing
@@ -966,6 +976,9 @@ module Usb3Device #(
                                     // flight after it, resending them cost 25 % of the throughput)
                                     in_nsent = if hp_rty ? 5'd0 : in_nsent - in_acked;
                                     if hp_rty {
+                                        c_idx = in_ack + in_acked[3:0]; // slogic
+                                    }
+                                    if hp_rty {
                                         dbg_nseq = hp_seq;
                                     }
                                     if hp_rty || in_nsent == in_acked {
@@ -1045,7 +1058,7 @@ module Usb3Device #(
                 // (not in the clock an ACK is handled: both update in_nsent, the later nonblocking
                 // assignment won and the ACK's decrement was lost - a SeqNum then got skipped)
                 if configured && !halt_in && !in_flow && !in_stop && !in_acknow && in_nsent <: in_limit && in_nsent
-                    != IN_BUFS as 5 && in_ready[in_ack + in_nsent[3:0]] {
+                    != IN_BUFS as 5 && in_ready[c_idx] {
                     send     = 1;
                     s_is_dp  = 1;
                     s_ept    = 1;
@@ -1053,20 +1066,21 @@ module Usb3Device #(
                     dbg_ev   = (seq_in + in_nsent) != dbg_nseq; // (debug) a SeqNum skipped or repeated
                     dbg_stb  = 1;
                     dbg_nseq = seq_in + in_nsent + 5'd1;
-                    s_dlen   = {5'h0, in_len[in_ack + in_nsent[3:0]]};
+                    s_dlen   = {5'h0, in_len[c_idx]};
                     // EOB stays 0: an xHC takes EOB = 1 as "no more data" and then waits for an ERDY
                     // before it asks again (the next read never started). A short packet / ZLP ends
                     // the host's transfer, though: nothing more goes out until the host has
                     // acknowledged it (in_stop; it drops packets sent after it, which used to leave us
                     // a burst ahead, and ACKs of earlier packets must not restart the burst)
                     s_eob = 0;
-                    if in_len[in_ack + in_nsent[3:0]] != 11'd1024 {
+                    if in_len[c_idx] != 11'd1024 {
                         in_stop = 1;
                     }
                     s_dpp    = 1;
-                    s_len    = in_len[in_ack + in_nsent[3:0]];
-                    s_base   = {1'b0, in_ack + in_nsent[3:0], 8'h0};
+                    s_len    = in_len[c_idx];
+                    s_base   = {1'b0, c_idx, 8'h0};
                     in_nsent = in_nsent + 1;
+                    c_idx    = c_idx + 1;
                 } else if in_flow && in_ready[in_ack] && in_nsent == 0 {
                     send    = 1;
                     s_is_dp = 0;
@@ -1087,24 +1101,27 @@ module Usb3Device #(
                     s_seq    = 0;
                     s_rty    = 0;
                     out_flow = 0;
-                } else if xb_hreq && xb_rpend == 0 && ctrl == Ctrl::DataIn && !ctrl_sending {
+                } else if xb_hreq && !xb_fire && xb_rpend == 0 && ctrl == Ctrl::DataIn && !ctrl_sending {
                     // slogic: a read's data is in xb_ram: the data packet the host asked for (last in
-                    // priority: the EP1 IN data packet path stays as timed upstream)
-                    var n: logic<11>;
-                    n             = if ctrl_remain >= 512 ? 512 : ctrl_remain;
-                    send          = 1;
-                    s_is_dp       = 1;
-                    s_ept         = 0;
-                    s_seq         = ctrl_seq;
-                    s_dlen        = {5'h0, n};
-                    s_eob         = 0;
-                    s_dpp         = 1;
-                    s_len         = n;
-                    s_base        = ctrl_base;
-                    ctrl_last_len = n;
-                    ctrl_sending  = 1;
-                    xb_hreq       = 0;
+                    // priority: the EP1 IN data packet path stays as timed upstream; only xb_fire
+                    // depends on the EP1 decision, the EP0 state follows from it the next clock)
+                    send    = 1;
+                    s_is_dp = 1;
+                    s_ept   = 0;
+                    s_seq   = ctrl_seq;
+                    s_dlen  = {5'h0, xb_n};
+                    s_eob   = 0;
+                    s_dpp   = 1;
+                    s_len   = xb_n;
+                    s_base  = ctrl_base;
+                    xb_fire = 1;
                 }
+            }
+            if xb_fire {
+                ctrl_last_len = xb_n;
+                ctrl_sending  = 1;
+                xb_hreq       = 0;
+                xb_fire       = 0;
             }
 
             // ---- SETUP processing: one clock to register the decode, one to act
@@ -1159,6 +1176,7 @@ module Usb3Device #(
                                         in_ready    = 0;
                                         in_fill     = 0;
                                         in_ack      = 0;
+                                        c_idx       = 0;
                                         in_nsent    = 0;
                                         in_limit    = 0;
                                         in_stop     = 0;
@@ -1214,6 +1232,7 @@ module Usb3Device #(
                                 in_ready    = 0;
                                 in_fill     = 0;
                                 in_ack      = 0;
+                                c_idx       = 0;
                                 in_flow     = 0;
                                 in_nsent    = 0;
                                 in_limit    = 0;

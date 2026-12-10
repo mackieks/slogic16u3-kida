@@ -403,6 +403,16 @@ module Usb3Ltssm #(
             if tick_us && t_us != 20'hFFFFF {
                 t_us = t_us + 1;
             }
+            // slogic: cleared in the first clock of a state (st_chg, a register) instead of from ns
+            // (timing): the timeouts are masked then (tmo), the direct t_us compares gated with st_chg
+            if st_chg {
+                t_us = 0;
+            }
+            // slogic: as above for the detection failures count, cleared entering eSS.Disabled, eSS.Inactive
+            // or U3 (only used in Rx.Detect.Active)
+            if st_chg && (state == State::Disabled || state == State::Inactive || state == State::U3) {
+                det_fail = 0;
+            }
 
             // ---- PowerDown / PhyStatus handshake
             if i_phy_status {
@@ -595,7 +605,7 @@ module Usb3Ltssm #(
                     }
                     State::RxDetectActive: {
                         pd = 2'b10;
-                        if !det_req && !pd_wait && !det_done && t_us >= 2 {
+                        if !det_req && !pd_wait && !det_done && t_us >= 2 && !st_chg {
                             det_req = 1;
                         }
                         if det_done {
@@ -731,7 +741,6 @@ module Usb3Ltssm #(
             st_chg = ns != state;
             if ns != state {
                 state     = ns;
-                t_us      = 0;
                 ts_cnt    = 0;
                 ts8       = 0;
                 ts_sent   = 0;
@@ -769,9 +778,6 @@ module Usb3Ltssm #(
                     State::U0: {
                         o_u0_entry      = 1;
                         o_from_recovery = state == State::RecoveryIdle;
-                    }
-                    State::Disabled, State::Inactive, State::RxDetectActive, State::U3: {
-                        det_fail = if ns == State::RxDetectActive ? det_fail : 0;
                     }
                     default: {}
                 }

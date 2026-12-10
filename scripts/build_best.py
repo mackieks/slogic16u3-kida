@@ -40,6 +40,17 @@ def fmax_summary(build_dir):
 def worst_ratio(summary):
     return min(fmax/target for target, fmax in summary.values())
 
+def total_negative_slack(build_dir):
+    """Sum of the setup/hold TNS of all the clocks (ns, <= 0) from the Gowin timing report: the Max
+    Frequency Summary alone can show every clock above its constraint with failing paths left."""
+    report = os.path.join(build_dir, "gateware", "impl", "pnr", "project.tr")
+    if not os.path.exists(report):
+        return None
+    t   = open(report).read()
+    seg = t[t.find("Total Negative Slack Summary", t.find("Total Negative Slack Summary") + 1):]
+    seg = seg[:seg.find("3. Timing Details")]
+    return sum(float(m) for m in re.findall(r"^\s*\S+\s+(?:setup|hold)\s+(-?[0-9.]+)", seg, re.M))
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--options",    nargs="+", type=int, default=[0, 1, 2, 3, 4], help="Gowin place algorithms.")
@@ -58,17 +69,20 @@ def main():
     results = {}
     for opt, (d, p) in procs.items():
         p.wait()
-        s = fmax_summary(d) if p.returncode == 0 else None
-        results[opt] = (d, s)
+        s   = fmax_summary(d) if p.returncode == 0 else None
+        tns = total_negative_slack(d) if s is not None else None
+        results[opt] = (d, s, tns)
         state = "failed" if s is None else ", ".join(f"{k} {v[1]:.1f}/{v[0]:.1f}MHz" for k, v in s.items())
+        state += "" if tns is None else f", TNS {tns:.3f}ns"
         print(f"place_option {opt}: {state}")
 
     ok = {o: r for o, r in results.items() if r[1] is not None}
     if not ok:
         print("No successful build.")
         return 1
-    best = max(ok, key=lambda o: worst_ratio(ok[o][1]))
-    met  = worst_ratio(ok[best][1]) >= 1.0
+    # Best: no negative slack first, then the worst fmax/constraint ratio.
+    best = max(ok, key=lambda o: (ok[o][2] == 0, worst_ratio(ok[o][1])))
+    met  = worst_ratio(ok[best][1]) >= 1.0 and ok[best][2] == 0
     print(f"Best: place_option {best} ({'timings met' if met else 'TIMINGS NOT MET'}) -> {args.output_dir}")
     if os.path.exists(args.output_dir):
         shutil.rmtree(args.output_dir)

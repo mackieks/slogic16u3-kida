@@ -148,12 +148,17 @@ def gowin_usb3_phy_ip(ip_dir=None):
         try:
             os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError): # PermissionError: being removed (Windows).
             time.sleep(1) # Another build generating it.
     try:
         return _gowin_usb3_phy_ip(ide, ip_dir)
     finally:
-        os.remove(lock)
+        for _ in range(10):
+            try:
+                os.remove(lock)
+                break
+            except PermissionError: # Another build trying to open it (Windows).
+                time.sleep(0.1)
 
 def _gowin_usb3_phy_ip(ide, ip_dir):
     exe  = ".exe" if os.name == "nt" else ""
