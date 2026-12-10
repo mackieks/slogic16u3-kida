@@ -33,23 +33,28 @@ def header_defines():
             defines[name] = int(value, 0)
     return defines
 
+def csr_map(**kwargs):
+    """csr.csv of the hardware target (elaborated with kwargs): registers, banks, memory regions."""
+    platform = sipeed_slogic16u3.Platform(toolchain="gowin")
+    soc      = SLogicSoC(platform, **kwargs)
+    with tempfile.TemporaryDirectory() as d:
+        builder = Builder(soc, output_dir=d, csr_csv=os.path.join(d, "csr.csv"))
+        builder.build(run=False)
+        csv = open(os.path.join(d, "csr.csv")).read()
+    regs, bases, mems = {}, {}, {}
+    for line in csv.splitlines():
+        f = line.split(",")
+        if f[0] == "csr_register":
+            regs[f[1]] = (int(f[2], 16), int(f[3]))
+        elif f[0] == "csr_base":
+            bases[f[1]] = int(f[2], 16)
+        elif f[0] == "memory_region":
+            mems[f[1]] = (int(f[2], 16), int(f[3]))
+    return regs, bases, mems
+
 class TestRegs(unittest.TestCase):
     def test_csr_map(self):
-        platform = sipeed_slogic16u3.Platform(toolchain="gowin")
-        soc      = SLogicSoC(platform)
-        with tempfile.TemporaryDirectory() as d:
-            builder = Builder(soc, output_dir=d, csr_csv=os.path.join(d, "csr.csv"))
-            builder.build(run=False)
-            csv = open(os.path.join(d, "csr.csv")).read()
-        regs, bases, mems = {}, {}, {}
-        for line in csv.splitlines():
-            f = line.split(",")
-            if f[0] == "csr_register":
-                regs[f[1]] = (int(f[2], 16), int(f[3]))
-            elif f[0] == "csr_base":
-                bases[f[1]] = int(f[2], 16)
-            elif f[0] == "memory_region":
-                mems[f[1]] = (int(f[2], 16), int(f[3]))
+        regs, bases, mems = csr_map()
         h = header_defines()
 
         # Banks.
@@ -76,3 +81,13 @@ class TestRegs(unittest.TestCase):
 
         # Flash buffer.
         self.assertEqual(mems["flash_buffer"], (h["SLOGIC_FLASH_BUFFER_BASE"], h["SLOGIC_FLASH_BUFFER_SIZE"]))
+
+    def test_sync_csr_map(self):
+        """The sync bank (--sync leader/follower builds, CSR bank ck_sync)."""
+        regs, bases, mems = csr_map(sync="leader")
+        h = header_defines()
+        self.assertEqual(h["SLOGIC_SYNC_BASE"], bases["ck_sync"])
+        for name in ["CONTROL", "STATUS", "START_CYCLE", "STROBE_CYCLE"]:
+            self.assertEqual(h[f"SLOGIC_SYNC_{name}"], regs[f"ck_sync_{name.lower()}"][0], name)
+        for csr in ["ck_sync_start_cycle", "ck_sync_strobe_cycle"]:
+            self.assertEqual(regs[csr][1], 2, csr)

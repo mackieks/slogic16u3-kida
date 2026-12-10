@@ -53,6 +53,8 @@ slogic16u3_util dfu dump backup.bin   # Full Flash backup from the Sipeed DFU lo
 slogic16u3_record -r 100M -c 16 -n 1M -o capture.vcd   # VCD/CSV/u8 (unpacked)/raw packed.
 slogic16u3_record -r 800M -c 4 -t 2 -o capture.bin     # Continuous for 2s.
 slogic16u3_record -g -r 100M -c 16 -n 1M -o gen.vcd    # Pattern generator (no probes): UART/SPI/PWM/clock/Gray.
+slogic16u3_sync_record -o captures/run1 -t 5           # Two units in sync (--sync builds): raw files + JSON
+                                                       # sidecar, see SYNC.md (Linux).
 slogic16u3_util -d sim check                           # Any tool on the simulated device.
 ```
 

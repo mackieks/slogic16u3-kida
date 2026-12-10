@@ -115,4 +115,23 @@
 #define SLOGIC_CK_STATUS_LEVELS(s)   ((s) & 0x3)
 #define SLOGIC_CK_STATUS_OUT         (1 << 4)            /* Outputs build. */
 
+/* Sync (two units on CLK0/CLK1, --sync leader/follower builds only) */
+/*---------------------------------------------------------------*/
+
+#define SLOGIC_SYNC_BASE             0x3000
+
+#define SLOGIC_SYNC_CONTROL          (SLOGIC_SYNC_BASE + 0x00)
+#define SLOGIC_SYNC_STATUS           (SLOGIC_SYNC_BASE + 0x04)
+#define SLOGIC_SYNC_START_CYCLE      (SLOGIC_SYNC_BASE + 0x08) /* 64-bit: sample clock cycle of the capture start. */
+#define SLOGIC_SYNC_STROBE_CYCLE     (SLOGIC_SYNC_BASE + 0x10) /* 64-bit: sample clock cycle of the strobe. */
+
+#define SLOGIC_SYNC_CONTROL_ENABLE   (1 << 0)            /* Leader: CLK0 reference and CLK1 strobe driven. */
+#define SLOGIC_SYNC_CONTROL_WAVE     (1 << 1)            /* Leader: CLK1 toggles after the strobe (alignment checks). */
+#define SLOGIC_SYNC_CONTROL_DIV(d)   (((d) & 0xffff) << 16)
+#define SLOGIC_SYNC_STATUS_LEADER    (1 << 0)
+#define SLOGIC_SYNC_STATUS_SEEN      (1 << 1)            /* Strobe seen since the capture start. */
+#define SLOGIC_SYNC_STATUS_BIT(s)    (((s) >> 4) & 0x7)  /* Strobe edge within the cycle (base samples). */
+#define SLOGIC_SYNC_STATUS_LOCKED    (1 << 8)            /* Sample PLL locked (follower: on the leader's reference). */
+#define SLOGIC_SYNC_STROBE_DELAY     2                   /* Leader: strobe rises 2 sample clock cycles after its start. */
+
 #endif /* SLOGIC_REGS_H */

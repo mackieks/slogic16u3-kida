@@ -1,9 +1,15 @@
 /* SPDX-License-Identifier: BSD-2-Clause
  *
  * libslogic16u3: simulated device (software model of the gateware), for tests and development without
- * hardware: "sim[:rate=<bytes/s>][,pins=<clk><cs_n><mosi><miso>][,fast]".
+ * hardware: "sim[:rate=<bytes/s>][,pins=<clk><cs_n><mosi><miso>][,fast][,sync=leader|follower[,dither]]".
  *
  * - Registers: Analyzer (info, control, status, counters), Flash, identifier, USB3 PHY status.
+ * - Sync (sync=leader/follower, the --sync builds): the units of a process share one sample clock (the
+ *   follower is locked while a leader's outputs are enabled), the leader's strobe rises 2 cycles after its
+ *   capture start, the follower sees it SIM_SYNC_LATENCY base samples later (as measured on hardware), and
+ *   the synthetic inputs are a function of the absolute time (the same signals on both units). dither: the
+ *   follower sees the strobe one base sample later (an edge on a base sample boundary), the channels
+ *   unchanged.
  * - Capture stream: counter test pattern (sample i = i*divider, as the gateware), pattern generator
  *   (slogic_generator_sample(), as the gateware) or synthetic inputs (CH0:
  *   UART 1Mbaud "Hello from SLogic16U3!", CHn: square wave toggling every 2^(n+2) base samples), packed as
@@ -37,6 +43,19 @@
 #define SIM_BUF_SIZE    (256*1024)
 #define SIM_FLASH_SIZE  (16*1024*1024)
 #define SIM_IDENT       "SLogic16U3 LiteX (simulated device)"
+#define SIM_SYNC_LATENCY 50 /* Leader strobe to follower strobe detection, base samples (6 cycles + 2). */
+
+/* Sync: shared by the units of a process (one sample clock, the leader's CLK0/CLK1). */
+static double  sim_sync_epoch     = -1;  /* Cycle 0 (host time). */
+static int     sim_sync_ref_on    = 0;   /* A leader's outputs are enabled. */
+static int64_t sim_sync_strobe    = -1;  /* Cycle of the last leader strobe (-1: none). */
+
+static uint64_t sim_sync_cycle(void)
+{
+    if (sim_sync_epoch < 0)
+        sim_sync_epoch = slogic_time();
+    return (uint64_t)((slogic_time() - sim_sync_epoch)*SIM_SAMPLE_CLK);
+}
 
 /* Context */
 /*---------*/
@@ -71,6 +90,13 @@ struct sim {
     unsigned pins[4];
     struct sim_flash flash;
     int      flash_writes_golden; /* Golden area writes (must stay 0). */
+    /* Sync. */
+    int      sync;        /* 0: none, 1: leader, 2: follower. */
+    char     ident[96];
+    uint32_t sync_control;
+    uint64_t start_cycle;
+    int      started;     /* A capture was started (follower: armed). */
+    unsigned sync_latency;
 };
 
 /* Flash Model */
@@ -203,6 +229,9 @@ static uint16_t sim_sample(const struct sim *s, uint64_t i)
         return (uint16_t)t;
     if (((s->control >> 8) & 3) == SLOGIC_PATTERN_GENERATOR)
         return slogic_generator_sample(t);
+    /* Sync: the inputs at the absolute time (base samples since the shared cycle 0). */
+    if (s->sync)
+        t += s->start_cycle*SIM_RATIO;
     /* CH0: UART, CHn (n >= 1): square wave toggling every 2^(n+2) base samples. */
     return (uint16_t)(((t >> 2) & ~1u) | sim_uart(t));
 }
@@ -220,6 +249,10 @@ static void sim_start(struct sim *s)
     s->ended      = 0;
     s->status     = SLOGIC_STATUS_RUNNING;
     s->t_start    = slogic_time();
+    s->start_cycle = sim_sync_cycle();
+    s->started     = 1;
+    if (s->sync == 1 && (s->sync_control & SLOGIC_SYNC_CONTROL_ENABLE))
+        sim_sync_strobe = (int64_t)s->start_cycle + SLOGIC_SYNC_STROBE_DELAY;
     /* Invalid configuration: more than 32 bits per sample clock cycle. */
     unsigned d = s->divider ? s->divider : 1;
     if (((SIM_RATIO + d - 1)/d)*ch > 32) {
@@ -294,6 +327,31 @@ static size_t sim_generate(struct sim *s, uint8_t *out, size_t max, int *last)
 /* Bus */
 /*-----*/
 
+/* Sync status (strobe: the leader's own, 2 cycles after its start; the follower's: the first leader strobe
+   after its start, SIM_SYNC_LATENCY base samples later). */
+static uint32_t sim_sync_status(const struct sim *s, uint64_t *strobe_cycle)
+{
+    uint64_t c = 0;
+    uint32_t st = 0;
+    if (s->sync == 1) {
+        st = SLOGIC_SYNC_STATUS_LEADER | SLOGIC_SYNC_STATUS_LOCKED;
+        if (s->started) {
+            c   = s->start_cycle + SLOGIC_SYNC_STROBE_DELAY;
+            st |= SLOGIC_SYNC_STATUS_SEEN;
+        }
+    } else if (s->sync == 2) {
+        st = sim_sync_ref_on ? SLOGIC_SYNC_STATUS_LOCKED : 0;
+        if (s->started && sim_sync_strobe >= (int64_t)s->start_cycle) {
+            uint64_t t = (uint64_t)sim_sync_strobe*SIM_RATIO + s->sync_latency;
+            c   = t/SIM_RATIO;
+            st |= SLOGIC_SYNC_STATUS_SEEN | (uint32_t)(t % SIM_RATIO) << 4;
+        }
+    }
+    if (strobe_cycle)
+        *strobe_cycle = c;
+    return st;
+}
+
 static uint32_t sim_read(struct sim *s, uint32_t addr)
 {
     if (addr >= SLOGIC_FLASH_BUFFER_BASE && addr < SLOGIC_FLASH_BUFFER_BASE + SLOGIC_FLASH_BUFFER_SIZE) {
@@ -302,7 +360,7 @@ static uint32_t sim_read(struct sim *s, uint32_t addr)
     }
     if (addr >= SLOGIC_IDENTIFIER_BASE && addr < SLOGIC_IDENTIFIER_BASE + 4*SLOGIC_IDENTIFIER_SIZE) {
         size_t i = (addr - SLOGIC_IDENTIFIER_BASE)/4;
-        return i < sizeof(SIM_IDENT) ? (uint8_t)SIM_IDENT[i] : 0;
+        return i < sizeof(s->ident) ? (uint8_t)s->ident[i] : 0;
     }
     switch (addr) {
     case SLOGIC_ANALYZER_MAGIC:     return SLOGIC_MAGIC;
@@ -322,6 +380,12 @@ static uint32_t sim_read(struct sim *s, uint32_t addr)
     case SLOGIC_FLASH_XFER:         return s->flash_xfer;
     case SLOGIC_FLASH_STATUS:       return 0;
     case SLOGIC_USB3_PHY_STATUS:    return SLOGIC_USB3_PHY_U0 | SLOGIC_USB3_PHY_READY | 0x0b;
+    case SLOGIC_SYNC_CONTROL:       return s->sync ? s->sync_control : 0;
+    case SLOGIC_SYNC_STATUS:        return sim_sync_status(s, NULL);
+    case SLOGIC_SYNC_START_CYCLE:   return s->sync ? (uint32_t)(s->start_cycle >> 32) : 0;
+    case SLOGIC_SYNC_START_CYCLE + 4:  return s->sync ? (uint32_t)s->start_cycle : 0;
+    case SLOGIC_SYNC_STROBE_CYCLE:     { uint64_t c; sim_sync_status(s, &c); return (uint32_t)(c >> 32); }
+    case SLOGIC_SYNC_STROBE_CYCLE + 4: { uint64_t c; sim_sync_status(s, &c); return (uint32_t)c; }
     default:                        return 0;
     }
 }
@@ -345,6 +409,13 @@ static void sim_write(struct sim *s, uint32_t addr, uint32_t val)
             s->status &= ~SLOGIC_STATUS_RUNNING; /* Flushed by the generator (last). */
         break;
     }
+    case SLOGIC_SYNC_CONTROL:
+        if (s->sync) {
+            s->sync_control = val;
+            if (s->sync == 1)
+                sim_sync_ref_on = !!(val & SLOGIC_SYNC_CONTROL_ENABLE);
+        }
+        break;
     case SLOGIC_ANALYZER_DIVIDER:   s->divider = val; break;
     case SLOGIC_ANALYZER_LIMIT:     s->limit = (s->limit & 0xffffffffULL) | (uint64_t)val << 32; break;
     case SLOGIC_ANALYZER_LIMIT + 4: s->limit = (s->limit & ~0xffffffffULL) | val; break;
@@ -442,9 +513,10 @@ static void sim_close(void *ctx)
 
 static void sim_get_info(void *ctx, struct slogic_info *info)
 {
-    (void)ctx;
+    struct sim *s = ctx;
     snprintf(info->transport, sizeof(info->transport), "sim");
-    snprintf(info->serial, sizeof(info->serial), "sim");
+    snprintf(info->serial, sizeof(info->serial), "%s",
+             s->sync == 1 ? "sim-leader" : s->sync == 2 ? "sim-follower" : "sim");
     info->usb_speed = 5000;
 }
 
@@ -480,6 +552,19 @@ int slogic_sim_open(const char *args, struct slogic_dev *dev)
     if ((p = strstr(args, "rate=")))
         s->rate = atof(p + 5);
     s->realtime = !strstr(args, "fast");
+    snprintf(s->ident, sizeof(s->ident), "%s", SIM_IDENT);
+    if ((p = strstr(args, "sync="))) {
+        s->sync = !strncmp(p + 5, "leader", 6) ? 1 : !strncmp(p + 5, "follower", 8) ? 2 : 0;
+        if (!s->sync) {
+            free(s->flash.mem);
+            free(s);
+            return SLOGIC_ERR_ARG;
+        }
+        snprintf(s->ident, sizeof(s->ident), "%s (SYNC %s)", SIM_IDENT, s->sync == 1 ? "leader" : "follower");
+        s->sync_control = SLOGIC_SYNC_CONTROL_DIV(49);
+        s->sync_latency = SIM_SYNC_LATENCY + (strstr(args, "dither") ? 1 : 0);
+        sim_sync_cycle();
+    }
     if ((p = strstr(args, "pins=")) && strlen(p + 5) >= 4)
         for (int i = 0; i < 4; i++)
             s->pins[i] = (unsigned)(p[5 + i] - '0') % SLOGIC_FLASH_NPADS;

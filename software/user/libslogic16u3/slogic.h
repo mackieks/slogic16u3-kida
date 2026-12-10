@@ -72,6 +72,8 @@ struct slogic_info {
 
 /* uri: "usb[:serial=<s>][,path=<bus-ports>]", "sim" (NULL: "usb"). */
 int  slogic_open(const char *uri, struct slogic_dev **dev);
+/* USB units present: their serial numbers (up to max), returns how many there are (may be > max) or an error. */
+int  slogic_list(char serials[][64], int max);
 void slogic_close(struct slogic_dev *dev);
 int  slogic_get_info(struct slogic_dev *dev, struct slogic_info *info);
 

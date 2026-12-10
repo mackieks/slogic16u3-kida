@@ -72,6 +72,7 @@ class Capture(LiteXModule):
 
         # Status.
         self.running  = Signal()      # o
+        self.started  = Signal()      # o: Capture start (pulse): the cycle of the first captured word.
         self.done     = Signal()      # o: Capture done (limit reached, stopped or overflow/error).
         self.overflow = Signal()      # o: Sink not ready while capturing (data lost).
         self.error    = Signal()      # o: More than 32 bits per cycle (invalid configuration).
@@ -84,6 +85,7 @@ class Capture(LiteXModule):
         start    = Signal()
         self.sync += enable_d.eq(self.enable)
         self.comb += start.eq(self.enable & ~enable_d)
+        self.comb += self.started.eq(start)
         divider = Signal(32)
         divsat  = Signal(4) # min(divider, ratio).
         div_big = Signal()  # divider >= ratio.

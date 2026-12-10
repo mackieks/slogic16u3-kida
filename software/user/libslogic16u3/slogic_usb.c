@@ -279,6 +279,41 @@ static void slogic_usb_arg(const char *args, const char *key, char *val, size_t 
     val[n] = '\0';
 }
 
+int slogic_list(char serials[][64], int max)
+{
+    libusb_context *ctx;
+    libusb_device **list = NULL;
+    ssize_t n;
+    int count = 0;
+
+    if (libusb_init(&ctx))
+        return SLOGIC_ERR_IO;
+    n = libusb_get_device_list(ctx, &list);
+    for (ssize_t i = 0; i < n; i++) {
+        struct libusb_device_descriptor desc;
+        libusb_device_handle *h;
+        char product[64] = "", serial[64] = "";
+
+        if (libusb_get_device_descriptor(list[i], &desc) || desc.idVendor != SLOGIC_USB_VID ||
+            desc.idProduct != SLOGIC_USB_PID || libusb_open(list[i], &h))
+            continue;
+        if (desc.iProduct)
+            libusb_get_string_descriptor_ascii(h, desc.iProduct, (unsigned char *)product, sizeof(product));
+        if (desc.iSerialNumber)
+            libusb_get_string_descriptor_ascii(h, desc.iSerialNumber, (unsigned char *)serial, sizeof(serial));
+        libusb_close(h);
+        if (strcmp(product, SLOGIC_USB_PRODUCT))
+            continue;
+        if (count < max)
+            snprintf(serials[count], 64, "%s", serial);
+        count++;
+    }
+    if (list)
+        libusb_free_device_list(list, 1);
+    libusb_exit(ctx);
+    return n < 0 ? SLOGIC_ERR_IO : count;
+}
+
 int slogic_usb_open(const char *args, struct slogic_dev *dev)
 {
     struct slogic_usb *u;

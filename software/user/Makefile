@@ -14,13 +14,13 @@ CC      ?= gcc
 AR      ?= ar
 CFLAGS  ?= -O2 -g
 CFLAGS  += -Wall -Wextra -Wno-unused-parameter -std=gnu11 -fPIC -MMD -Ilibslogic16u3 $(LIBUSB_CFLAGS)
-LDLIBS  := $(LIBUSB_LIBS) -lm
+LDLIBS  := $(LIBUSB_LIBS) -lm -pthread
 
 BUILD   := build
 LIB_SRC := libslogic16u3/slogic.c libslogic16u3/slogic_usb.c libslogic16u3/slogic_sim.c libslogic16u3/slogic_flash.c \
            libslogic16u3/slogic_dfu.c
 LIB_OBJ := $(LIB_SRC:%.c=$(BUILD)/%.o)
-TOOLS   := slogic16u3_util slogic16u3_record slogic16u3_scopehal_bridge
+TOOLS   := slogic16u3_util slogic16u3_record slogic16u3_sync_record slogic16u3_scopehal_bridge
 TESTS   := test_libslogic16u3
 
 .PHONY: all lib tools check install clean
