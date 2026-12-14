@@ -2,6 +2,7 @@
 #
 # This file is part of SLogic16U3.
 #
+# Copyright (c) 2026 Mackie Kannard-Smith <mackieks@users.noreply.github.com>
 # SPDX-License-Identifier: BSD-2-Clause
 
 """slogic16u3_ck: CLK0/CLK1 (CK) probe builds of the SLogic16U3 LiteX gateware, from Python (Windows or

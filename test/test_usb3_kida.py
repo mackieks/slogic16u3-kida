@@ -1,6 +1,7 @@
 #
 # This file is part of SLogic16U3.
 #
+# Copyright (c) 2026 Mackie Kannard-Smith <mackieks@users.noreply.github.com>
 # SPDX-License-Identifier: BSD-2-Clause
 
 """USB3 stack "kida" (Gowin USB 3.0 PHY IP + Kenta Ida's stack): the LiteX side, against models of the

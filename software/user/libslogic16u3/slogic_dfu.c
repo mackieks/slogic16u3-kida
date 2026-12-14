@@ -14,6 +14,7 @@
  * This file is part of SLogic16U3.
  *
  * Copyright (c) 2026 Enjoy-Digital <enjoy-digital.fr>
+ * Copyright (c) 2026 Mackie Kannard-Smith <mackieks@users.noreply.github.com>
  *
  */
 

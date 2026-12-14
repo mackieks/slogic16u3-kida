@@ -1,6 +1,7 @@
 #
 # This file is part of SLogic16U3.
 #
+# Copyright (c) 2026 Mackie Kannard-Smith <mackieks@users.noreply.github.com>
 # SPDX-License-Identifier: BSD-2-Clause
 
 """CK: the CLK0/CLK1 pins of the input header (Sipeed "CK": reserved sampling clock input/trigger

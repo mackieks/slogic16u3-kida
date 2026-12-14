@@ -1,6 +1,7 @@
 #
 # This file is part of SLogic16U3.
 #
+# Copyright (c) 2026 Mackie Kannard-Smith <mackieks@users.noreply.github.com>
 # SPDX-License-Identifier: BSD-2-Clause
 
 """slogic16u3_sync_record on two simulated units (sim:sync=leader/follower: one sample clock, the follower's

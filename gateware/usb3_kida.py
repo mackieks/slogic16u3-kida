@@ -1,6 +1,7 @@
 #
 # This file is part of SLogic16U3.
 #
+# Copyright (c) 2026 Mackie Kannard-Smith <mackieks@users.noreply.github.com>
 # SPDX-License-Identifier: BSD-2-Clause
 
 """USB3 Device on Gowin's USB 3.0 PHY IP with Kenta Ida's SuperSpeed stack (--usb3-stack kida).

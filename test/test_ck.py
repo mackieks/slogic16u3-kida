@@ -1,6 +1,7 @@
 #
 # This file is part of SLogic16U3.
 #
+# Copyright (c) 2026 Mackie Kannard-Smith <mackieks@users.noreply.github.com>
 # SPDX-License-Identifier: BSD-2-Clause
 
 """CK: rising edge counters and levels (inputs), square waves/static levels/output enables (outputs),

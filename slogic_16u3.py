@@ -4,6 +4,7 @@
 # This file is part of SLogic16U3.
 #
 # Copyright (c) 2026 Florent Kermarrec <florent@enjoy-digital.fr>
+# Copyright (c) 2026 Mackie Kannard-Smith <mackieks@users.noreply.github.com>
 # SPDX-License-Identifier: BSD-2-Clause
 
 """SLogic16U3: open LiteX gateware for the Sipeed SLogic16U3 USB3 logic analyzer.
