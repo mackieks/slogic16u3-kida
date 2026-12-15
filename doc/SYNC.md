@@ -30,9 +30,11 @@ its outputs off: the follower unlocks until they are back on.
 ## Build and install
 
 ```sh
-./scripts/build_best.py --output-dir build/sync_leader   -- --usb3-stack kida --sync leader   --usb-serial leader3
-./scripts/build_best.py --output-dir build/sync_follower -- --usb3-stack kida --sync follower --usb-serial follower2
+./scripts/build_best.py --output-dir build/sync_leader   -- --usb3-stack kida --sync leader   --usb-serial leader
+./scripts/build_best.py --output-dir build/sync_follower -- --usb3-stack kida --sync follower --usb-serial follower
 ```
+
+The release images are these two builds (serials `leader` and `follower`) plus a single-unit kida build.
 
 Install over Sipeed's DFU loader (MODE button: LED blinking red), one unit in the loader at a time, a full
 backup of each unit first (keep it outside the repository, labelled: the backup check compares the DFU loader
@@ -40,7 +42,7 @@ region, which is the same on every unit):
 
 ```sh
 slogic16u3_util dfu dump unitB-factory.bin
-slogic16u3_util dfu update slogic16u3-sync-follower.bin --backup unitB-factory.bin
+slogic16u3_util dfu update slogic16u3-kida-<version>-follower.bin --backup unitB-factory.bin
 ```
 
 The loader does not enumerate on every port/cable (USB 2 errors -71: try another port or a USB 2.0 hub), and
@@ -52,7 +54,7 @@ on one unit it now and then returns 0xff for a read's first byte: the DFU comman
 
 ```sh
 python3 slogic16u3_sync.py status                       # Units, roles, follower lock, last timestamps.
-python3 slogic16u3_sync.py ref -m leader3               # Leader outputs on (--off: off).
+python3 slogic16u3_sync.py ref                          # Leader outputs on (--off: off).
 python3 slogic16u3_sync.py capture -r 200M -n 10M --wave 49 --compare 9 --latency 50
 ```
 

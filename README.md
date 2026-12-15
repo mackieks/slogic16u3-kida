@@ -1,4 +1,83 @@
-# SLogic16U3
+# SLogic16U3 (kida fork)
+
+slogic16u3-kida is a fork of [enjoy-digital/slogic16u3](https://github.com/enjoy-digital/slogic16u3) at `9b69ac1`
+(2026-11-02) that adds a 400MB/s USB 3 stack and two units sampling in lockstep. Everything below the line is
+upstream's README as of that commit. Upstream's later work (hardware trigger, AUX outputs, adjustable threshold, and
+stream end fixes, released as 0.2.0 on 2026-12-14) is not merged here.
+
+Not affiliated with Sipeed or Enjoy-Digital.
+
+## What This Fork Adds
+
+- 400MB/s sustained over USB 3 (`--usb3-stack kida`) with Gowin's USB 3.0 PHY IP under
+  [Kenta Ida's open SuperSpeed stack](gateware/usb3_kida/README.md)
+    - 16 channels at 200MS/s, 8 at 400MS/s, or 4 at 800MS/s with no overflow (USB3-PIPE tops out around 386MB/s)
+    - Link Layer at 125MHz
+    - EP0 bridge that keeps libslogic16u3, sigrok, scopehal, and litex_server working unchanged
+- [CLK0/CLK1 header pins](doc/CK.md) as inputs or outputs on H13 (a clock and PLL input) and G13, the two "CK" pins
+  Sipeed lists as reserved
+- [Two units in lockstep](doc/SYNC.md) (`--sync leader|follower`, kida builds) for 32 channels as one instrument
+    - Follower's sample PLL runs on the leader's 25MHz reference (CLK0), so the units never drift apart
+    - Strobe on CLK1 timestamps both captures, which line up to the 1.25ns base sample for the whole capture without
+      using a channel
+    - `slogic16u3_sync_record` records both units at 400MB/s each to raw files plus a JSON sidecar (alignment,
+      per-unit status, your metadata)
+- DFU chunks that read back differently are re-read, since one loader now and then returns 0xff as the first byte of
+  a 64-byte read
+
+## Testing
+
+Tested on Linux with two units on one AMD xHCI controller:
+
+- kida image
+    - `slogic16u3_util check` 198/198
+    - 400.0MB/s at 16ch@200MS/s, 8ch@400MS/s, and 4ch@800MS/s
+    - 30s at 400MB/s with no overflow
+- Sync images
+    - Both units at 400MB/s each for 30s (24GB) with no overflow
+    - Recorder's counter pattern checked sample by sample over 6×10⁹ samples per unit
+    - Shared edge lands at exactly the computed offset, with a latency of 50 base samples in every run
+
+The alignment after a follower PLL relock or a power cycle has not been tested yet. Each release's notes say which of
+its images ran on hardware.
+
+**Windows is not supported.** On an AMD xHCI under Windows 11, the kida image dropped off the bus, once followed by a
+system crash.
+
+## Install
+
+Images are on the [releases page](https://github.com/mackieks/slogic16u3-kida/releases): `single` for one unit,
+`leader` and `follower` for a pair. Install them over the Sipeed DFU loader as in [doc/INSTALL.md](doc/INSTALL.md),
+and wire a pair as in [doc/SYNC.md](doc/SYNC.md).
+
+## Build
+
+Requires Gowin EDA 1.9.12.04 with its USB 3.0 PHY IP. The build generates the encrypted Gowin IP from your Gowin EDA
+install, so it is not in the repository. Veryl is not needed since the generated SystemVerilog is included.
+
+```sh
+./scripts/build_best.py --output-dir build/kida          -- --usb3-stack kida
+./scripts/build_best.py --output-dir build/sync_leader   -- --usb3-stack kida --sync leader   --usb-serial leader
+./scripts/build_best.py --output-dir build/sync_follower -- --usb3-stack kida --sync follower --usb-serial follower
+```
+
+## Fork Credits
+
+- Enjoy-Digital (Florent Kermarrec) for the gateware, host stack, and docs this fork builds on
+- Kenta Ida ([ciniml/fpga_samples](https://github.com/ciniml/fpga_samples)) for the SuperSpeed stack
+- [radiolok/slogic16u3-trace](https://github.com/radiolok/slogic16u3-trace) for porting the stack to the GW5AT-15 on
+  Gowin's PHY
+- Sipeed for the hardware and the schematic details behind the CK pins
+
+The fork's changes were written with Claude Code (Anthropic's AI coding agent), supervised and tested on hardware by
+Mackie Kannard-Smith.
+
+## Fork License
+
+The fork's additions are BSD-2-Clause, as upstream. `gateware/usb3_kida/` is BSL-1.0 (the stack) and BSD-3-Clause
+(slogic16u3-trace's parts), with the license files alongside.
+
+---
 
 [![SLogic16U3 promo video: click to play](doc/images/slogic_16u3-video.jpg)](doc/images/slogic_16u3.mp4)
 

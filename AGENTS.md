@@ -3,6 +3,11 @@
 Open LiteX gateware + C/Python host stack for the Sipeed SLogic16U3 USB3 logic analyzer (Gowin GW5AT-15,
 USB3 in the FPGA transceivers with USB3-PIPE).
 
+This is the kida fork (README.md): `--usb3-stack kida` (Gowin's USB 3.0 PHY IP + Kenta Ida's stack, vendored
+in `gateware/usb3_kida/`: see its README for the origin and licenses of each part), the CLK0/CLK1 header pins
+(`doc/CK.md`) and two units in lockstep (`--sync`, `doc/SYNC.md`). The encrypted Gowin IP is generated at build
+time and never committed. Upstream: enjoy-digital/slogic16u3 (`upstream` remote).
+
 - Plan and status: `doc/PLAN.md`. Hardware knowledge: `doc/HARDWARE.md`.
 - Gateware: `slogic_16u3.py` (SoC/target, platform from LiteX-Boards `sipeed_slogic16u3`), `gateware/*.py`
   (one core per file). LiteX style: SPDX headers, 100-col `# Section ---` banners, aligned assignments,
